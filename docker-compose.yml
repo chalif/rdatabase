@@ -1,0 +1,62 @@
+services:
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.5
+    environment:
+      CLICKHOUSE_DB: rdatabase
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  rdatabase:
+    build:
+      context: .
+      args:
+        VERSION: 0.1.0
+    environment:
+      RDB_SERVER_ADDR: ":8080"
+      RDB_API_KEYS: "${RDB_API_KEYS:-dev-key-change-me}"
+      RDB_REDIS_ADDR: "redis:6379"
+      RDB_CLICKHOUSE_URL: "http://clickhouse:8123"
+      RDB_CLICKHOUSE_DATABASE: "rdatabase"
+      RDB_CLICKHOUSE_TABLE: "events"
+      RDB_CLICKHOUSE_TTL_DAYS: "90"
+      RDB_FLUSH_INTERVAL: "30s"
+      RDB_LOG_FORMAT: "json"
+    ports:
+      - "8080:8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  redis-data:
+  clickhouse-data:

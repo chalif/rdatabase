@@ -1,0 +1,47 @@
+# Go
+/bin/
+.gocache/
+*.test
+coverage.out
+
+# Local config and secrets
+config.yaml
+.env
+*.local
+
+# Temporary local infrastructure
+.tmp/
+
+# Node
+node_modules/
+sdk/node-coverage/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+sdk/python/build/
+sdk/python/dist/
+
+# PHP
+sdk/php/vendor/
+
+# Ruby
+sdk/ruby/pkg/
+sdk/ruby/.bundle/
+
+# Kotlin/Gradle
+sdk/kotlin/.gradle/
+sdk/kotlin/build/
+sdk/kotlin/.kotlin/
+
+# Swift
+sdk/swift/.build/
+sdk/swift/.swiftpm/
+sdk/swift/.tmp/
+
+# Editors
+.idea/
+.vscode/
+.DS_Store

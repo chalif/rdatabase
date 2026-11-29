@@ -1,0 +1,12 @@
+.git
+.github
+bin
+.gocache
+.tmp
+sdk
+docs
+openapi.yaml
+config.yaml
+.env
+*.md
+!README.md

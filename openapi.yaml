@@ -1,0 +1,575 @@
+openapi: 3.0.3
+info:
+  title: rdatabase API
+  version: 0.1.0
+  description: |
+    Redis-buffered analytics events with ClickHouse (or in-memory) persistence.
+
+    Writes go to Redis and are immediately readable. A background flusher moves
+    dirty records into the warehouse on a configurable interval. Reads merge both
+    sides, and soft-delete tombstones hide warehouse rows until they are flushed.
+
+    Errors always use the `{"error":{"code","message","field?"},"request_id"}`
+    envelope. Optimistic concurrency uses `If-Match: "<version>"`; a stale
+    version returns 412.
+  license:
+    name: MIT
+servers:
+  - url: http://localhost:8080
+    description: Local development
+security:
+  - ApiKeyAuth: []
+  - BearerAuth: []
+tags:
+  - name: events
+  - name: analytics
+  - name: operations
+paths:
+  /v1/events:
+    get:
+      tags: [events]
+      summary: List events
+      description: |
+        Returns active events newest first. Recent buffered records override
+        warehouse versions with the same id. `limit + offset` is capped by the
+        server (default 1000 events per page, max window 10x that).
+      operationId: listEvents
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+        - $ref: "#/components/parameters/EventType"
+        - $ref: "#/components/parameters/UserId"
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of events
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    post:
+      tags: [events]
+      summary: Create an event
+      operationId: createEvent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EventInput"
+      responses:
+        "201":
+          description: Created
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Event"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/events/batch:
+    post:
+      tags: [events]
+      summary: Atomically create up to 500 events
+      operationId: createEventsBatch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  maxItems: 500
+                  items:
+                    $ref: "#/components/schemas/EventInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                properties:
+                  events:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Event"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/events/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+    get:
+      tags: [events]
+      summary: Get an event
+      operationId: getEvent
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          description: Return 304 when the ETag matches.
+      responses:
+        "200":
+          description: Event
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Event"
+        "304":
+          description: Not modified
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    patch:
+      tags: [events]
+      summary: Update selected event fields
+      operationId: updateEvent
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          example: '"3"'
+        - name: version
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+          description: Alternative to the If-Match header.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Patch"
+      responses:
+        "200":
+          description: Updated event
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Event"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    delete:
+      tags: [events]
+      summary: Soft-delete an event
+      description: Idempotent; deleting an already-deleted event returns 204.
+      operationId: deleteEvent
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          example: '"3"'
+        - name: version
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "204":
+          description: Deleted (or already deleted)
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/analytics/count:
+    get:
+      tags: [analytics]
+      summary: Grouped event counts
+      description: |
+        Counts are merged from the warehouse and the dirty Redis buffer. Dirty
+        ids are excluded from the warehouse aggregate and replaced with their
+        current buffered version, so updates and deletes are reflected before a
+        flush. Requires a namespace (defaults to `default`).
+      operationId: countEvents
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+        - $ref: "#/components/parameters/EventType"
+        - $ref: "#/components/parameters/UserId"
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - name: group_by
+          in: query
+          schema:
+            type: string
+            enum: [type, namespace, user_id]
+            default: type
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Grouped counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CountResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/stats:
+    get:
+      tags: [operations]
+      summary: Runtime, buffer and flusher statistics
+      responses:
+        "200":
+          description: Stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stats"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/admin/flush:
+    post:
+      tags: [operations]
+      summary: Force a flush
+      description: Drains up to `flush.max_batches` batches immediately.
+      responses:
+        "200":
+          description: Flush pass finished
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /healthz:
+    get:
+      tags: [operations]
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: Process is alive
+  /readyz:
+    get:
+      tags: [operations]
+      summary: Readiness probe
+      description: Fails when Redis is unavailable. ClickHouse outages are reported as `degraded`.
+      security: []
+      responses:
+        "200":
+          description: Ready, possibly degraded
+        "503":
+          description: Redis is unavailable
+  /metrics:
+    get:
+      tags: [operations]
+      summary: Prometheus metrics
+      description: Requires the same API key when authentication is enabled.
+      responses:
+        "200":
+          description: Prometheus text exposition
+          content:
+            text/plain:
+              schema:
+                type: string
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    BearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    Namespace:
+      name: namespace
+      in: query
+      schema:
+        type: string
+        default: default
+    EventType:
+      name: type
+      in: query
+      schema:
+        type: string
+    UserId:
+      name: user_id
+      in: query
+      schema:
+        type: string
+    From:
+      name: from
+      in: query
+      description: RFC3339 or Unix seconds/milliseconds.
+      schema:
+        type: string
+    To:
+      name: to
+      in: query
+      description: Exclusive upper bound, RFC3339 or Unix seconds/milliseconds.
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000
+        default: 50
+    Offset:
+      name: offset
+      in: query
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+  headers:
+    ETag:
+      description: Current event version.
+      schema:
+        type: string
+        example: '"3"'
+  responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Missing or invalid API key
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Event not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: Event id already exists
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    PreconditionFailed:
+      description: Version mismatch
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unavailable:
+      description: Redis or warehouse temporarily unavailable
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    EventInput:
+      type: object
+      required: [type]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: Optional client-supplied id. Must be unique forever.
+          pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+        namespace:
+          type: string
+          default: default
+          pattern: "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+        type:
+          type: string
+          pattern: "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+        user_id:
+          type: string
+          maxLength: 256
+        timestamp:
+          type: string
+          format: date-time
+          description: Event occurrence time. Defaults to server time.
+        properties:
+          type: object
+          additionalProperties: true
+          description: Arbitrary JSON object, serialized size limit 64 KiB by default.
+    Patch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        type:
+          type: string
+        namespace:
+          type: string
+        user_id:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        properties:
+          type: object
+          additionalProperties: true
+    Event:
+      type: object
+      required: [id, namespace, type, timestamp, properties, version, received_at, updated_at]
+      properties:
+        id:
+          type: string
+        namespace:
+          type: string
+        type:
+          type: string
+        user_id:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        properties:
+          type: object
+          additionalProperties: true
+        version:
+          type: integer
+          format: uint64
+          minimum: 1
+        deleted:
+          type: boolean
+        received_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    EventList:
+      type: object
+      required: [events, limit, offset]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/Event"
+        limit:
+          type: integer
+        offset:
+          type: integer
+    CountResult:
+      type: object
+      required: [group_by, from, to, total, rows]
+      properties:
+        group_by:
+          type: string
+          enum: [type, namespace, user_id]
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        total:
+          type: integer
+          format: uint64
+        pending_dirty:
+          type: integer
+          description: Buffered records overlaid on the warehouse aggregate.
+        rows:
+          type: array
+          items:
+            type: object
+            required: [key, count]
+            properties:
+              key:
+                type: string
+              count:
+                type: integer
+                format: uint64
+    Stats:
+      type: object
+      properties:
+        status:
+          type: string
+        version:
+          type: string
+        uptime_seconds:
+          type: integer
+        buffer:
+          type: object
+          properties:
+            pending:
+              type: integer
+            hot:
+              type: integer
+            oldest_dirty:
+              type: string
+              format: date-time
+        warehouse:
+          type: object
+          properties:
+            type:
+              type: string
+            ok:
+              type: boolean
+            error:
+              type: string
+        flusher:
+          type: object
+          additionalProperties: true
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            field:
+              type: string
+        request_id:
+          type: string

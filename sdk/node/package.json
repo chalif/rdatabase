@@ -1,0 +1,33 @@
+{
+  "name": "@rdatabase/sdk",
+  "version": "0.1.0",
+  "description": "Official Node.js client for rdatabase (Redis buffer + ClickHouse analytics API)",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "analytics",
+    "clickhouse",
+    "redis",
+    "events",
+    "sdk"
+  ],
+  "license": "MIT"
+}
