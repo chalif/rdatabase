@@ -45,3 +45,7 @@ sdk/swift/.tmp/
 .idea/
 .vscode/
 .DS_Store
+
+# Local GitHub deploy key (never commit)
+.deploy_key
+.deploy_key.pub
