@@ -38,5 +38,7 @@ client.flush
 Тесты:
 
 ```bash
-cd sdk/ruby && ruby -Ilib test/test_client.rb
+cd sdk/ruby
+gem install webrick --no-document   # only for the WEBrick test server
+ruby -Ilib test/test_client.rb
 ```

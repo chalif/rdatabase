@@ -1,0 +1,5 @@
+source "https://rubygems.org"
+
+# WEBrick is a bundled gem on some Ruby versions but must be installed on 3.x
+# for the test server.
+gem "webrick", "~> 1.8"

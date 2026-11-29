@@ -56,5 +56,6 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.2"
+      - run: gem install webrick --no-document
       - working-directory: sdk/ruby
         run: ruby -Ilib test/test_client.rb
